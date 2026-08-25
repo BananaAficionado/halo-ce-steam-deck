@@ -2,7 +2,7 @@
 # Halo Custom Edition manager for Steam Deck / SteamOS.
 set -Eeuo pipefail
 
-readonly TOOL_VERSION="1.0.0"
+readonly TOOL_VERSION="1.0.1"
 readonly APP_ID="halo-ce"
 readonly APP_NAME="Halo Custom Edition"
 readonly DEFAULT_ROOT="${XDG_DATA_HOME:-$HOME/.local/share}/halo-ce"
@@ -25,6 +25,7 @@ CONFIG_FILE="$APP_ROOT/config"
 GAME_DIR=""
 PROTON="${HALO_CE_PROTON:-}"
 STEAM_ROOT=""
+RUNTIME_ENTRY=""
 WITH_REFINED=1
 WITH_CHIMERA=1
 ASSUME_YES=0
@@ -106,6 +107,22 @@ find_proton() {
   PROTON="$(printf '%s\n' "${candidates[@]}" | sort -V | tail -n 1)"
 }
 
+find_runtime() {
+  if [[ -n "$RUNTIME_ENTRY" && -x "$RUNTIME_ENTRY" ]]; then return; fi
+  local path
+  while IFS= read -r -d '' path; do
+    RUNTIME_ENTRY="$path"
+    return
+  done < <(
+    find \
+      "$HOME/.local/share/Steam/steamapps/common" \
+      "$HOME/.steam/root/steamapps/common" \
+      /run/media/deck/*/steamapps/common \
+      -maxdepth 3 -type f -path '*/SteamLinuxRuntime_sniper/_v2-entry-point' -print0 2>/dev/null || true
+  )
+  return 1
+}
+
 load_config() {
   [[ -f "$CONFIG_FILE" ]] || return 0
   local key value
@@ -128,13 +145,50 @@ save_config() {
 }
 
 proton_run() {
+  local proton_dir runtime_dir proton_library install_path
   [[ -x "$PROTON" ]] || find_proton
   [[ -n "$STEAM_ROOT" ]] || find_steam_root || STEAM_ROOT="$HOME/.local/share/Steam"
+  find_runtime || die "Steam Linux Runtime 3.0 (sniper) was not found. In Steam, open Library > Tools, install 'Steam Linux Runtime 3.0 (sniper)', then retry."
   mkdir -p "$COMPAT_ROOT"
+  proton_dir="$(dirname "$PROTON")"
+  runtime_dir="$(dirname "$RUNTIME_ENTRY")"
+  proton_library="$(dirname "$(dirname "$proton_dir")")"
+  install_path="${GAME_DIR:-$APP_ROOT}"
+  STEAM_RUNTIME=1 \
   STEAM_COMPAT_CLIENT_INSTALL_PATH="$STEAM_ROOT" \
   STEAM_COMPAT_DATA_PATH="$COMPAT_ROOT" \
+  STEAM_COMPAT_INSTALL_PATH="$install_path" \
+  STEAM_COMPAT_LIBRARY_PATHS="$STEAM_ROOT/steamapps:$proton_library" \
+  STEAM_COMPAT_TOOL_PATHS="$proton_dir:$runtime_dir" \
+  STEAM_COMPAT_MOUNTS="$proton_dir:$runtime_dir:$APP_ROOT:$CACHE_ROOT" \
+  STEAM_COMPAT_PROTON=1 \
   STEAM_COMPAT_APP_ID=0 SteamAppId=0 SteamGameId=0 \
-    "$PROTON" run "$@"
+    "$RUNTIME_ENTRY" --verb=waitforexitandrun -- \
+      "$PROTON" waitforexitandrun "$@"
+}
+
+proton_exec() {
+  local proton_dir runtime_dir proton_library install_path
+  [[ -x "$PROTON" ]] || find_proton
+  [[ -n "$STEAM_ROOT" ]] || find_steam_root || STEAM_ROOT="$HOME/.local/share/Steam"
+  find_runtime || die "Steam Linux Runtime 3.0 (sniper) was not found. In Steam, open Library > Tools, install 'Steam Linux Runtime 3.0 (sniper)', then retry."
+  mkdir -p "$COMPAT_ROOT"
+  proton_dir="$(dirname "$PROTON")"
+  runtime_dir="$(dirname "$RUNTIME_ENTRY")"
+  proton_library="$(dirname "$(dirname "$proton_dir")")"
+  install_path="${GAME_DIR:-$APP_ROOT}"
+  exec env \
+    STEAM_RUNTIME=1 \
+    STEAM_COMPAT_CLIENT_INSTALL_PATH="$STEAM_ROOT" \
+    STEAM_COMPAT_DATA_PATH="$COMPAT_ROOT" \
+    STEAM_COMPAT_INSTALL_PATH="$install_path" \
+    STEAM_COMPAT_LIBRARY_PATHS="$STEAM_ROOT/steamapps:$proton_library" \
+    STEAM_COMPAT_TOOL_PATHS="$proton_dir:$runtime_dir" \
+    STEAM_COMPAT_MOUNTS="$proton_dir:$runtime_dir:$APP_ROOT:$CACHE_ROOT" \
+    STEAM_COMPAT_PROTON=1 \
+    STEAM_COMPAT_APP_ID=0 SteamAppId=0 SteamGameId=0 \
+    "$RUNTIME_ENTRY" --verb=waitforexitandrun -- \
+      "$PROTON" waitforexitandrun "$@"
 }
 
 sha_ok() {
@@ -267,6 +321,7 @@ do_install() {
   load_config
   find_proton
   find_steam_root || die "Steam was not found. Start Steam once in Desktop Mode, then retry."
+  find_runtime || die "Steam Linux Runtime 3.0 (sniper) was not found. In Steam, open Library > Tools, install it, then retry."
 
   local setup="$CACHE_ROOT/halocesetup_en_1.00.exe"
   local patch="$CACHE_ROOT/haloce-patch-1.0.10.exe"
@@ -316,11 +371,11 @@ launch_game() {
   locate_game || die "Halo CE is not installed. Run '$0 install' first."
   cd "$GAME_DIR"
   case "$mode" in
-    run) exec env STEAM_COMPAT_CLIENT_INSTALL_PATH="${STEAM_ROOT:-$HOME/.local/share/Steam}" STEAM_COMPAT_DATA_PATH="$COMPAT_ROOT" STEAM_COMPAT_APP_ID=0 SteamAppId=0 SteamGameId=0 "$PROTON" run "$GAME_DIR/haloce.exe" -novideo -console "$@" ;;
-    host) exec env STEAM_COMPAT_CLIENT_INSTALL_PATH="${STEAM_ROOT:-$HOME/.local/share/Steam}" STEAM_COMPAT_DATA_PATH="$COMPAT_ROOT" STEAM_COMPAT_APP_ID=0 SteamAppId=0 SteamGameId=0 "$PROTON" run "$GAME_DIR/haloce.exe" -novideo -console -port 2302 "$@" ;;
+    run) proton_exec "$GAME_DIR/haloce.exe" -novideo -console "$@" ;;
+    host) proton_exec "$GAME_DIR/haloce.exe" -novideo -console -port 2302 "$@" ;;
     server)
       [[ -f "$GAME_DIR/haloceded.exe" ]] || die "haloceded.exe is not present. You can still host through Multiplayer > Create Game > LAN."
-      exec env STEAM_COMPAT_CLIENT_INSTALL_PATH="${STEAM_ROOT:-$HOME/.local/share/Steam}" STEAM_COMPAT_DATA_PATH="$COMPAT_ROOT" STEAM_COMPAT_APP_ID=0 SteamAppId=0 SteamGameId=0 "$PROTON" run "$GAME_DIR/haloceded.exe" -port 2302 "$@"
+      proton_exec "$GAME_DIR/haloceded.exe" -port 2302 "$@"
       ;;
   esac
 }
@@ -332,6 +387,7 @@ do_verify() {
   if [[ -f "$APP_ROOT/.chimera-installed" && -n "$GAME_DIR" && -f "$GAME_DIR/strings.dll" ]]; then printf 'OK  strings.dll (Chimera loader)\n'; else printf 'INFO Chimera is not installed\n'; fi
   if [[ -n "$GAME_DIR" && -f "$GAME_DIR/maps/a10.map" ]]; then printf 'OK  Refined campaign maps\n'; else printf 'INFO Refined maps were not detected\n'; fi
   if [[ -n "$PROTON" && -x "$PROTON" ]]; then printf 'OK  %s\n' "$PROTON"; else printf 'MISSING configured Proton\n'; failures=1; fi
+  if find_runtime 2>/dev/null; then printf 'OK  %s\n' "$RUNTIME_ENTRY"; else printf 'MISSING Steam Linux Runtime 3.0 (sniper)\n'; failures=1; fi
   local file expected
   while read -r file expected; do
     [[ -f "$CACHE_ROOT/$file" ]] || continue

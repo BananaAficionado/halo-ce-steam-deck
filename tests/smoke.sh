@@ -16,6 +16,36 @@ path_output="$(HOME="$test_home" bash "$manager" paths --root "$test_home/Custom
 grep -Fq "root=$test_home/Custom Halo" <<< "$path_output"
 grep -Fq "prefix=$test_home/Custom Halo/compatdata/pfx" <<< "$path_output"
 grep -Fq 'halo-ce-steam-deck/main/halo-ce-deck' "$bootstrap"
+grep -Fq 'SteamLinuxRuntime_sniper/_v2-entry-point' "$manager"
+grep -Fq -- '--verb=waitforexitandrun' "$manager"
+
+fake_root="$test_home/Halo Root"
+fake_steam="$test_home/.local/share/Steam"
+fake_proton="$fake_steam/steamapps/common/Proton 9.0/proton"
+fake_runtime="$fake_steam/steamapps/common/SteamLinuxRuntime_sniper/_v2-entry-point"
+fake_game="$fake_root/compatdata/pfx/drive_c/Program Files (x86)/Microsoft Games/Halo Custom Edition"
+mkdir -p "$(dirname "$fake_proton")" "$(dirname "$fake_runtime")" "$fake_game"
+touch "$fake_game/haloce.exe"
+cat > "$fake_proton" <<'EOF'
+#!/usr/bin/env bash
+exit 99
+EOF
+cat > "$fake_runtime" <<'EOF'
+#!/usr/bin/env bash
+printf 'runtime=%s\n' "$*"
+printf 'tool_paths=%s\n' "$STEAM_COMPAT_TOOL_PATHS"
+EOF
+chmod +x "$fake_proton" "$fake_runtime"
+mkdir -p "$fake_root"
+cat > "$fake_root/config" <<EOF
+proton=$fake_proton
+game_dir=$fake_game
+steam_root=$fake_steam
+EOF
+runtime_output="$(HOME="$test_home" bash "$manager" run --root "$fake_root")"
+grep -Fq -- '--verb=waitforexitandrun --' <<< "$runtime_output"
+grep -Fq 'Proton 9.0/proton waitforexitandrun' <<< "$runtime_output"
+grep -Fq 'SteamLinuxRuntime_sniper' <<< "$runtime_output"
 
 if grep -Eiq 'Send,[[:space:]]*[A-Z0-9]{25}|product.?key=[A-Z0-9]{25}' "$manager"; then
   printf 'The manager appears to contain a product key.\n' >&2

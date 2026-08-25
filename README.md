@@ -64,6 +64,12 @@ SteamOS and Steam's existing Proton installation. If Master Chief Collection
 runs on the Deck, the necessary Proton installation will normally already be
 available.
 
+Proton is launched inside Valve's **Steam Linux Runtime 3.0 (sniper)**
+container. This avoids host-library errors such as `GLIBC_2.38 not found` and
+`wine could not load ntdll.so`. If the runtime is missing, open Steam in Desktop
+Mode, select **Library > Tools**, search for **Steam Linux Runtime 3.0
+(sniper)**, install it, and rerun the one-command installer.
+
 See Valve's [Steam Deck Desktop FAQ](https://help.steampowered.com/en/faqs/view/671A-4453-E8D2-323C)
 for its current Desktop Mode and software-installation guidance.
 
@@ -105,6 +111,13 @@ bash halo-ce-deck install
 
 The game files still need to be downloaded once unless they are already in the
 installer cache.
+
+### `GLIBC_2.38 not found` or `wine could not load ntdll.so`
+
+Update and rerun the installer using the one-command installation above. Older
+versions invoked Proton directly; version 1.0.1 and newer run it through
+Steam's `pressure-vessel` runtime. Do not disable SteamOS's read-only mode or
+replace its glibc.
 
 ## Credits
 
