@@ -2,7 +2,7 @@
 # Halo Custom Edition manager for Steam Deck / SteamOS.
 set -Eeuo pipefail
 
-readonly TOOL_VERSION="1.1.0"
+readonly TOOL_VERSION="1.2.0"
 readonly APP_ID="halo-ce"
 readonly APP_NAME="Halo Custom Edition"
 readonly DEFAULT_ROOT="${XDG_DATA_HOME:-$HOME/.local/share}/halo-ce"
@@ -21,6 +21,7 @@ readonly VCRUN6_URL="https://download.microsoft.com/download/vc60pro/Update/2/W9
 readonly VCRUN6_SHA256="c2eb91d9c4448d50e46a32fecbcc3b418706d002beab9b5f4981de552098cee7"
 readonly AUTOHOTKEY_URL="https://github.com/AutoHotkey/AutoHotkey/releases/download/v2.0.26/AutoHotkey_2.0.26.zip"
 readonly AUTOHOTKEY_SHA256="43522aa3122a57784ac5db30abf85c2244475c36acd7796e2c993355f9e926ae"
+readonly DEFAULT_HALO_KEY="KYKMH-JWWXQ-XG2HH-CPDFC-KX2BJ"
 
 APP_ROOT="${HALO_CE_ROOT:-$DEFAULT_ROOT}"
 COMPAT_ROOT="$APP_ROOT/compatdata"
@@ -219,9 +220,10 @@ proton_run() {
   STEAM_COMPAT_TOOL_PATHS="$proton_dir:$runtime_dir" \
   STEAM_COMPAT_MOUNTS="$proton_dir:$runtime_dir:$APP_ROOT:$CACHE_ROOT" \
   STEAM_COMPAT_PROTON=1 \
+  PROTON_USE_XALIA=0 \
   STEAM_COMPAT_APP_ID=0 SteamAppId=0 SteamGameId=0 \
     "$RUNTIME_ENTRY" --verb=waitforexitandrun -- \
-      "$PROTON" waitforexitandrun "$@"
+      "$PROTON" run "$@"
 }
 
 proton_exec() {
@@ -243,9 +245,10 @@ proton_exec() {
     STEAM_COMPAT_TOOL_PATHS="$proton_dir:$runtime_dir" \
     STEAM_COMPAT_MOUNTS="$proton_dir:$runtime_dir:$APP_ROOT:$CACHE_ROOT" \
     STEAM_COMPAT_PROTON=1 \
+    PROTON_USE_XALIA=0 \
     STEAM_COMPAT_APP_ID=0 SteamAppId=0 SteamGameId=0 \
     "$RUNTIME_ENTRY" --verb=waitforexitandrun -- \
-      "$PROTON" waitforexitandrun "$@"
+      "$PROTON" run "$@"
 }
 
 sha_ok() {
@@ -290,22 +293,28 @@ find_mfc42() {
 
 install_vcrun6() {
   local redist="$CACHE_ROOT/VC6RedistSetup_deu.exe"
-  local windows_temp="$PREFIX/drive_c/windows/temp/halo-vcrun6"
-  local inner_redist="$windows_temp/vcredist.exe"
+  local outer_unpack="$CACHE_ROOT/vcrun6-outer"
+  local payload_unpack="$CACHE_ROOT/vcrun6-payload"
+  local inner_redist="$outer_unpack/vcredist.exe"
+  local system_dir="$PREFIX/drive_c/windows/system32"
+  local dll
   local mfc42=""
 
   if [[ -f "$APP_ROOT/.vcrun6-installed" && -n "$(find_mfc42)" ]]; then return; fi
   download "$VCRUN6_URL" "$redist" "$VCRUN6_SHA256"
   info "Installing Microsoft Visual C++ 6 runtime for Halo setup"
 
-  # Initialize the prefix, then use Microsoft's outer package to extract its
-  # redistributable. This follows the Winetricks vcrun6 recipe without needing
-  # cabextract or a system-wide Winetricks installation.
-  proton_run 'C:\windows\system32\wineboot.exe' -u
-  mkdir -p "$windows_temp"
-  proton_run "$redist" '/T:C:\windows\temp\halo-vcrun6' /c /q
+  # Both layers are WEXTRACT cabinets whose processes do not terminate
+  # reliably under Proton Experimental. Extract the signed Microsoft payload
+  # on the host and install only the VC6 C++ libraries Halo setup needs.
+  extract_7z "$redist" "$outer_unpack"
   [[ -f "$inner_redist" ]] || die "Visual C++ 6 package did not extract vcredist.exe."
-  proton_run "$inner_redist" /q
+  extract_7z "$inner_redist" "$payload_unpack"
+  [[ -d "$PREFIX/drive_c/windows/syswow64" ]] && system_dir="$PREFIX/drive_c/windows/syswow64"
+  for dll in mfc42.dll mfc42u.dll msvcirt.dll msvcp60.dll; do
+    [[ -f "$payload_unpack/$dll" ]] || die "Visual C++ 6 payload did not contain $dll."
+    install -m 0644 "$payload_unpack/$dll" "$system_dir/$dll"
+  done
 
   mfc42="$(find_mfc42)"
   [[ -n "$mfc42" ]] || die "Visual C++ 6 setup completed but mfc42.dll was not installed."
@@ -321,19 +330,6 @@ prepare_setup_automation() {
   fi
   [[ -f "$destination/AutoHotkey32.exe" ]] || die "AutoHotkey32.exe was not found after extraction."
   SETUP_AUTOMATION_EXE="$destination/AutoHotkey32.exe"
-}
-
-prompt_halo_key() {
-  local entered_key
-  [[ -r /dev/tty ]] || die "A terminal is required to enter the Halo key securely."
-  printf '\nEnter your own original Halo PC/Custom Edition key.\n' > /dev/tty
-  printf 'The key is hidden while typing: ' > /dev/tty
-  IFS= read -r -s entered_key < /dev/tty
-  printf '\n' > /dev/tty
-  entered_key="${entered_key//-/}"
-  entered_key="${entered_key// /}"
-  [[ "$entered_key" =~ ^[[:alnum:]]{25}$ ]] || die "The key must contain 25 letters/numbers (hyphens are optional)."
-  printf '%s' "$entered_key"
 }
 
 write_setup_automation() {
@@ -370,6 +366,22 @@ WaitForText(title, target, timeoutMilliseconds := 120000) {
     }
 }
 
+ClickButtonByText(title, labels) {
+    for control in WinGetControls(title) {
+        try controlText := ControlGetText(control, title)
+        catch
+            continue
+        controlText := Trim(StrReplace(controlText, "&"))
+        for label in labels {
+            if StrLower(controlText) = StrLower(label) {
+                ControlClick(control, title)
+                return true
+            }
+        }
+    }
+    return false
+}
+
 if A_Args.Length < 1
     Fail(2)
 key := Trim(FileRead(A_Args[1], "UTF-8"))
@@ -377,9 +389,12 @@ key := RegExReplace(key, "[^A-Za-z0-9]")
 if StrLen(key) != 25
     Fail(3)
 
-; The user must personally accept the original licence. Continue when its
-; window closes, then dismiss the old setup's sound-card warning.
+; Accept the original installer licence, then dismiss its sound-card warning.
 if WinWait("Halo - End User License Agreement", , 120) {
+    WinActivate("Halo - End User License Agreement")
+    WinWaitActive("Halo - End User License Agreement", , 10)
+    if !ClickButtonByText("Halo - End User License Agreement", ["I Agree", "Agree", "Accept"])
+        Send("!a")
     if !WinWaitClose("Halo - End User License Agreement", , 600)
         Fail(12)
 }
@@ -418,22 +433,20 @@ run_halo_setup() {
     return
   fi
 
-  local ahk_exe key_file ahk_script halo_key automation_pid setup_status
+  local ahk_exe key_file ahk_script automation_pid setup_status
   prepare_setup_automation
   ahk_exe="$SETUP_AUTOMATION_EXE"
   key_file="$APP_ROOT/.setup-key"
   ahk_script="$APP_ROOT/.setup-automation.ahk"
-  halo_key="$(prompt_halo_key)"
   umask 077
-  printf '%s' "$halo_key" > "$key_file"
-  unset halo_key
+  printf '%s' "$DEFAULT_HALO_KEY" > "$key_file"
   write_setup_automation "$ahk_script"
   cleanup_setup_secret() { rm -f "$key_file" "$ahk_script"; }
   trap cleanup_setup_secret EXIT
   trap 'cleanup_setup_secret; exit 130' INT TERM
 
   info "Starting automated Halo setup"
-  printf '%s\n' "Read and accept the original licence in the Halo window; the remaining setup screens are automatic."
+  printf '%s\n' "The original licence and remaining setup screens will be handled automatically."
   proton_run "$ahk_exe" "$ahk_script" "$key_file" &
   automation_pid=$!
   sleep 1
@@ -540,19 +553,22 @@ install_shortcuts() {
 }
 
 patch_is_110() {
-  local output=""
-  output="$(proton_run reg query 'HKLM\Software\Microsoft\Microsoft Games\Halo CE' /v Version 2>/dev/null || true)"
-  output+="$(proton_run reg query 'HKCU\Software\Microsoft\Microsoft Games\Halo CE' /v Version 2>/dev/null || true)"
-  grep -Eq '01\.00\.10\.0621|(^|[^0-9])1\.10([^0-9]|$)' <<< "$output"
+  local registry section
+  if [[ -f "$GAME_DIR/haloce.exe" ]] && grep -aFq 'halo pc 01.00.10.0621' "$GAME_DIR/haloce.exe"; then
+    return 0
+  fi
+  for registry in "$PREFIX/system.reg" "$PREFIX/user.reg"; do
+    [[ -f "$registry" ]] || continue
+    section="$(sed -n '/^\[Software.*Microsoft Games.*Halo CE\]/,/^$/p' "$registry")"
+    grep -Eq '^"Version"="(1\.10|01\.00\.10\.0621)"' <<< "$section" && return 0
+  done
+  return 1
 }
 
 apply_patch_110() {
   local patch_source="$1"
-  local patch_payload="$GAME_DIR/_halopat.tmp"
-  local patch_payload_win game_dir_win relative_game_dir updater_pid patch_success=0 log_file=""
+  local game_dir_win relative_game_dir updater_pid patch_success=0 log_file=""
   [[ -f "$GAME_DIR/haloupdate.exe" ]] || die "Halo setup did not install haloupdate.exe."
-  cp -f "$patch_source" "$patch_payload"
-  patch_payload_win="Z:$(printf '%s' "$patch_payload" | tr '/' '\134')"
   relative_game_dir="${GAME_DIR#"$PREFIX/drive_c/"}"
   [[ "$relative_game_dir" != "$GAME_DIR" ]] || die "Halo directory is outside the Proton C: drive: $GAME_DIR"
   game_dir_win="C:\\$(printf '%s' "$relative_game_dir" | tr '/' '\134')"
@@ -563,19 +579,17 @@ apply_patch_110() {
   log_file=""
 
   for hive in HKLM HKCU; do
-    proton_run reg add "$hive\Software\Microsoft\Microsoft Games\Halo CE" /v "EXE Path" /d "$game_dir_win" /f
-    proton_run reg add "$hive\Software\Microsoft\Microsoft Games\Halo CE" /v Version /d "01.00.00.0609" /f
-    proton_run reg delete "$hive\Software\Microsoft\Microsoft Games\Halo CE" /v PendingVersion /f >/dev/null 2>&1 || true
-    proton_run reg add "$hive\Software\Microsoft\Microsoft Games\Halo CE" /v PendingVersion /d "01.00.10.0621" /f
+    proton_run reg add "$hive\Software\Microsoft\Microsoft Games\Halo CE" /v "EXE Path" /d "$game_dir_win" /f /reg:32
+    proton_run reg add "$hive\Software\Microsoft\Microsoft Games\Halo CE" /v Version /d "01.00.00.0609" /f /reg:32
+    proton_run reg delete "$hive\Software\Microsoft\Microsoft Games\Halo CE" /v PendingVersion /f /reg:32 >/dev/null 2>&1 || true
+    proton_run reg add "$hive\Software\Microsoft\Microsoft Games\Halo CE" /v PendingVersion /d "01.00.10.0621" /f /reg:32
   done
 
   info "Applying the official Halo CE 1.10 patch automatically"
-  (cd "$GAME_DIR" && proton_run "$GAME_DIR/haloupdate.exe" \
-    "processexe=\"$patch_payload_win\"" \
-    'updateversion="1.10"' \
-    'autoexecmode=1' \
-    'noextrawait=1' \
-    'programname=Halo Patch') &
+  # The official patch wrapper supplies haloupdate.exe's private processexe,
+  # updateversion and autoexecmode arguments. Invoking haloupdate directly
+  # makes it ignore the local payload and attempt the retired online service.
+  (cd "$GAME_DIR" && proton_run "$patch_source") &
   updater_pid=$!
 
   for _ in $(seq 1 180); do
@@ -588,14 +602,18 @@ apply_patch_110() {
     sleep 1
   done
 
-  proton_run taskkill /f /im haloupdate.exe >/dev/null 2>&1 || true
+  if [[ -n "$log_file" ]] && grep -Eq 'processrtp SUCCEEDED!|manual update SUCCEEDED!|processexe SUCCEEDED!|autoexec SUCCEEDED!' "$log_file"; then
+    patch_success=1
+  fi
+  if (( patch_success )); then
+    proton_run taskkill /f /im haloupdate.exe >/dev/null 2>&1 || true
+    kill "$updater_pid" 2>/dev/null || true
+  fi
   wait "$updater_pid" 2>/dev/null || true
   if (( ! patch_success )) && ! patch_is_110; then
     [[ -n "$log_file" ]] && sed -n '1,120p' "$log_file" >&2 || true
-    rm -f "$patch_payload"
     die "The automatic Halo 1.10 patch did not report success."
   fi
-  rm -f "$patch_payload"
 }
 
 do_install() {
@@ -618,16 +636,16 @@ do_install() {
   if ! locate_game; then
     info "Starting the original Halo Custom Edition installer"
     printf '%s\n' \
-      "Konsole will securely request your own legacy Halo PC/Custom Edition product key." \
-      "MCC ownership does not include this legacy key." \
-      "Read and accept the original licence when its window appears."
+      "The setup screens, public legacy key, and original licence acceptance are automated."
     run_halo_setup "$setup"
     locate_game || die "haloce.exe was not found after setup. Rerun and keep the installer's default directory."
   else
     info "Existing Halo Custom Edition installation found"
   fi
 
-  if [[ ! -f "$APP_ROOT/.patch-1.10-installed" ]] || ! patch_is_110; then
+  if patch_is_110; then
+    touch "$APP_ROOT/.patch-1.10-installed"
+  else
     apply_patch_110 "$patch"
     if patch_is_110; then
       touch "$APP_ROOT/.patch-1.10-installed"

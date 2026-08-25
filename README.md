@@ -16,7 +16,7 @@ In Desktop Mode:
 
 - Move the pointer with the right trackpad and click with **R2**.
 - Press **STEAM + X** to show the on-screen keyboard.
-- A physical keyboard makes entering the Halo key easier, but is not required.
+- No keyboard interaction is required after starting the command.
 
 ### 2. Open a terminal
 
@@ -31,14 +31,10 @@ Paste this command into Konsole and press Enter:
 curl -fsSL https://raw.githubusercontent.com/BananaAficionado/halo-ce-steam-deck/main/install.sh | bash
 ```
 
-Konsole securely asks for your own legitimate original Halo PC/Custom Edition
-key. It is hidden while typing. The original licence window then opens; read it
-and select **Accept**. The remaining setup screens, official 1.10 patch,
-Refined, Chimera, and Steam shortcuts are handled automatically.
-
-The key is kept only in a temporary file readable by your account and is
-deleted as soon as setup finishes. It is never placed in the command, shell
-history, process arguments, logs, repository, or installed configuration.
+The original licence, public legacy key, remaining setup screens, official
+1.10 patch, Refined, Chimera, and Steam shortcuts are handled automatically.
+The public key is one listed by the archival
+[Halo Custom Edition installer guide](https://github.com/HaloCustomEdition/Halo-Custom-Edition-Ultimate-Deluxe-Extreme-Pro-Enhanced-Installer-Guide#installation).
 
 ### 4. Return to Gaming Mode
 
@@ -47,10 +43,6 @@ should appear in Steam under **Library > Non-Steam**.
 
 If it is missing, return to Desktop Mode, open Steam, select **Add a Game > Add
 a Non-Steam Game**, and add **Halo Custom Edition**.
-
-> Master Chief Collection ownership does not include an original Halo PC key.
-> This project does not contain shared keys, modified executables, or a key
-> check bypass.
 
 To use the original setup manually instead of automatic screen handling,
 download the repository and run `bash halo-ce-deck install --manual-setup`.
@@ -136,8 +128,17 @@ To print the selected Proton and runtime versions for troubleshooting:
 Close the failed Halo installer and rerun the one-command installation above.
 Halo's product-key component requires the legacy Microsoft Visual C++ 6
 `mfc42.dll`. Version 1.0.3 and newer installs the official Microsoft runtime
-inside Halo's isolated prefix before opening Halo setup. It does not install
-anything into SteamOS itself.
+inside Halo's isolated prefix before opening Halo setup. The installer extracts
+the official Microsoft cabinets directly because their legacy self-extractors
+hang under current Proton Experimental. It does not install anything into
+SteamOS itself.
+
+### Installer or repair hangs under Proton Experimental
+
+Version 1.2.0 and newer uses Proton's `run` action for individual helper
+commands and disables its Xalia accessibility bridge for this dedicated prefix.
+This prevents persistent Wine services and a display-less Xalia process from
+blocking registry checks, patching, or repair runs.
 
 ## Credits
 
