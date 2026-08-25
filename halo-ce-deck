@@ -337,10 +337,14 @@ EOF
   chmod +x "$DESKTOP_ROOT/$file.desktop"
 }
 
-install_shortcuts() {
+install_manager() {
   if [[ "$(readlink -f "$0")" != "$(readlink -f "$APP_ROOT/halo-ce-deck" 2>/dev/null || true)" ]]; then
     install -m 0755 "$(readlink -f "$0")" "$APP_ROOT/halo-ce-deck"
   fi
+}
+
+install_shortcuts() {
+  install_manager
   write_desktop_entry "$APP_NAME" "Play Halo Custom Edition" run halo-ce
   write_desktop_entry "Halo CE - Host LAN" "Host a Halo Custom Edition LAN game on UDP 2302" host halo-ce-host-lan
   write_desktop_entry "Halo CE Dedicated Server" "Run the Halo Custom Edition dedicated server" server halo-ce-server
@@ -368,6 +372,7 @@ do_install() {
   have sha256sum || die "sha256sum is required (it is included with SteamOS)."
   mkdir -p "$APP_ROOT" "$CACHE_ROOT"
   touch "$APP_ROOT/.halo-ce-deck-root"
+  install_manager
   load_config
   find_proton
   find_steam_root || die "Steam was not found. Start Steam once in Desktop Mode, then retry."
