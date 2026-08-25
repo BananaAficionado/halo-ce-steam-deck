@@ -2,7 +2,7 @@
 # Halo Custom Edition manager for Steam Deck / SteamOS.
 set -Eeuo pipefail
 
-readonly TOOL_VERSION="1.0.1"
+readonly TOOL_VERSION="1.0.2"
 readonly APP_ID="halo-ce"
 readonly APP_NAME="Halo Custom Edition"
 readonly DEFAULT_ROOT="${XDG_DATA_HOME:-$HOME/.local/share}/halo-ce"
@@ -26,6 +26,9 @@ GAME_DIR=""
 PROTON="${HALO_CE_PROTON:-}"
 STEAM_ROOT=""
 RUNTIME_ENTRY=""
+RUNTIME_LABEL=""
+RUNTIME_APPID=""
+RUNTIME_DIRNAME=""
 WITH_REFINED=1
 WITH_CHIMERA=1
 ASSUME_YES=0
@@ -47,6 +50,7 @@ Commands:
   host          Launch Halo CE on UDP port 2302 for hosting a LAN game
   server        Launch haloceded.exe (if the installer supplied it)
   verify        Check the installation and cached downloads
+  diagnose      Print Proton, runtime and host-library diagnostics
   paths         Print the installation paths
   uninstall     Remove this tool and its dedicated Proton prefix
   help          Show this help
@@ -107,8 +111,54 @@ find_proton() {
   PROTON="$(printf '%s\n' "${candidates[@]}" | sort -V | tail -n 1)"
 }
 
+select_runtime_for_proton() {
+  local proton_dir manifest required_appid="" metadata=""
+  proton_dir="$(dirname "$PROTON")"
+  for manifest in "$proton_dir/toolmanifest.vdf" "$proton_dir/compatibilitytool.vdf"; do
+    [[ -f "$manifest" ]] || continue
+    required_appid="$(sed -nE 's/.*"require_tool_appid"[[:space:]]*"([0-9]+)".*/\1/p' "$manifest" | head -n 1)"
+    [[ -n "$required_appid" ]] && break
+  done
+
+  if [[ -z "$required_appid" ]]; then
+    metadata="$(basename "$proton_dir")"
+    [[ -f "$proton_dir/version" ]] && metadata+=" $(head -n 1 "$proton_dir/version")"
+    metadata="$(tr '[:upper:]' '[:lower:]' <<< "$metadata")"
+    if [[ "$metadata" == *proton-11* || "$metadata" == *"proton 11"* ]]; then
+      required_appid=4183110
+    elif [[ "$metadata" =~ proton[-\ ](8|9|10) ]]; then
+      required_appid=1628350
+    elif [[ "$metadata" =~ proton[-\ ](5|6|7) ]]; then
+      required_appid=1391110
+    elif [[ "$metadata" == *experimental* || "$metadata" == *hotfix* ]]; then
+      required_appid=4183110
+    else
+      required_appid=1628350
+    fi
+  fi
+
+  case "$required_appid" in
+    4183110)
+      RUNTIME_APPID=4183110
+      RUNTIME_LABEL="Steam Linux Runtime 4.0"
+      RUNTIME_DIRNAME="SteamLinuxRuntime_4"
+      ;;
+    1391110)
+      RUNTIME_APPID=1391110
+      RUNTIME_LABEL="Steam Linux Runtime 2.0 (soldier)"
+      RUNTIME_DIRNAME="SteamLinuxRuntime_soldier"
+      ;;
+    *)
+      RUNTIME_APPID=1628350
+      RUNTIME_LABEL="Steam Linux Runtime 3.0 (sniper)"
+      RUNTIME_DIRNAME="SteamLinuxRuntime_sniper"
+      ;;
+  esac
+}
+
 find_runtime() {
   if [[ -n "$RUNTIME_ENTRY" && -x "$RUNTIME_ENTRY" ]]; then return; fi
+  select_runtime_for_proton
   local path
   while IFS= read -r -d '' path; do
     RUNTIME_ENTRY="$path"
@@ -118,7 +168,7 @@ find_runtime() {
       "$HOME/.local/share/Steam/steamapps/common" \
       "$HOME/.steam/root/steamapps/common" \
       /run/media/deck/*/steamapps/common \
-      -maxdepth 3 -type f -path '*/SteamLinuxRuntime_sniper/_v2-entry-point' -print0 2>/dev/null || true
+      -maxdepth 3 -type f -path "*/$RUNTIME_DIRNAME/_v2-entry-point" -print0 2>/dev/null || true
   )
   return 1
 }
@@ -148,7 +198,7 @@ proton_run() {
   local proton_dir runtime_dir proton_library install_path
   [[ -x "$PROTON" ]] || find_proton
   [[ -n "$STEAM_ROOT" ]] || find_steam_root || STEAM_ROOT="$HOME/.local/share/Steam"
-  find_runtime || die "Steam Linux Runtime 3.0 (sniper) was not found. In Steam, open Library > Tools, install 'Steam Linux Runtime 3.0 (sniper)', then retry."
+  find_runtime || die "$RUNTIME_LABEL was not found. In Steam, open Library > Tools, install it (app ID $RUNTIME_APPID), then retry."
   mkdir -p "$COMPAT_ROOT"
   proton_dir="$(dirname "$PROTON")"
   runtime_dir="$(dirname "$RUNTIME_ENTRY")"
@@ -171,7 +221,7 @@ proton_exec() {
   local proton_dir runtime_dir proton_library install_path
   [[ -x "$PROTON" ]] || find_proton
   [[ -n "$STEAM_ROOT" ]] || find_steam_root || STEAM_ROOT="$HOME/.local/share/Steam"
-  find_runtime || die "Steam Linux Runtime 3.0 (sniper) was not found. In Steam, open Library > Tools, install 'Steam Linux Runtime 3.0 (sniper)', then retry."
+  find_runtime || die "$RUNTIME_LABEL was not found. In Steam, open Library > Tools, install it (app ID $RUNTIME_APPID), then retry."
   mkdir -p "$COMPAT_ROOT"
   proton_dir="$(dirname "$PROTON")"
   runtime_dir="$(dirname "$RUNTIME_ENTRY")"
@@ -321,7 +371,7 @@ do_install() {
   load_config
   find_proton
   find_steam_root || die "Steam was not found. Start Steam once in Desktop Mode, then retry."
-  find_runtime || die "Steam Linux Runtime 3.0 (sniper) was not found. In Steam, open Library > Tools, install it, then retry."
+  find_runtime || die "$RUNTIME_LABEL was not found. In Steam, open Library > Tools, install it (app ID $RUNTIME_APPID), then retry."
 
   local setup="$CACHE_ROOT/halocesetup_en_1.00.exe"
   local patch="$CACHE_ROOT/haloce-patch-1.0.10.exe"
@@ -387,7 +437,7 @@ do_verify() {
   if [[ -f "$APP_ROOT/.chimera-installed" && -n "$GAME_DIR" && -f "$GAME_DIR/strings.dll" ]]; then printf 'OK  strings.dll (Chimera loader)\n'; else printf 'INFO Chimera is not installed\n'; fi
   if [[ -n "$GAME_DIR" && -f "$GAME_DIR/maps/a10.map" ]]; then printf 'OK  Refined campaign maps\n'; else printf 'INFO Refined maps were not detected\n'; fi
   if [[ -n "$PROTON" && -x "$PROTON" ]]; then printf 'OK  %s\n' "$PROTON"; else printf 'MISSING configured Proton\n'; failures=1; fi
-  if find_runtime 2>/dev/null; then printf 'OK  %s\n' "$RUNTIME_ENTRY"; else printf 'MISSING Steam Linux Runtime 3.0 (sniper)\n'; failures=1; fi
+  if find_runtime 2>/dev/null; then printf 'OK  %s\n' "$RUNTIME_ENTRY"; else printf 'MISSING %s (app ID %s)\n' "$RUNTIME_LABEL" "$RUNTIME_APPID"; failures=1; fi
   local file expected
   while read -r file expected; do
     [[ -f "$CACHE_ROOT/$file" ]] || continue
@@ -399,6 +449,30 @@ halo_refined_custom_edition_en_v5.01.7z $REFINED_SHA256
 chimera-1.0.0r1224.7z $CHIMERA_SHA256
 EOF
   return "$failures"
+}
+
+do_diagnose() {
+  load_config
+  printf 'halo-ce-deck=%s\n' "$TOOL_VERSION"
+  printf 'kernel=%s\n' "$(uname -a 2>/dev/null || echo unavailable)"
+  printf 'host_glibc=%s\n' "$(ldd --version 2>/dev/null | head -n 1 || echo unavailable)"
+  find_steam_root || true
+  find_proton
+  printf 'steam_root=%s\n' "$STEAM_ROOT"
+  printf 'proton=%s\n' "$PROTON"
+  if [[ -f "$(dirname "$PROTON")/version" ]]; then
+    printf 'proton_version=%s\n' "$(head -n 1 "$(dirname "$PROTON")/version")"
+  fi
+  if find_runtime; then
+    printf 'required_runtime=%s (app ID %s)\n' "$RUNTIME_LABEL" "$RUNTIME_APPID"
+    printf 'runtime_entry=%s\n' "$RUNTIME_ENTRY"
+    if [[ -f "$(dirname "$RUNTIME_ENTRY")/VERSIONS.txt" ]]; then
+      sed -n '1,12p' "$(dirname "$RUNTIME_ENTRY")/VERSIONS.txt"
+    fi
+  else
+    printf 'required_runtime=MISSING %s (app ID %s)\n' "$RUNTIME_LABEL" "$RUNTIME_APPID"
+    return 1
+  fi
 }
 
 do_uninstall() {
@@ -436,6 +510,7 @@ case "$command_name" in
   install) do_install ;;
   run|host|server) launch_game "$command_name" "$@" ;;
   verify) do_verify ;;
+  diagnose) do_diagnose ;;
   paths) load_config; printf 'root=%s\nprefix=%s\ngame=%s\nproton=%s\ncache=%s\n' "$APP_ROOT" "$PREFIX" "$GAME_DIR" "$PROTON" "$CACHE_ROOT" ;;
   uninstall) do_uninstall ;;
   help|-h|--help) usage ;;

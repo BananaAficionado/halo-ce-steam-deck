@@ -64,11 +64,13 @@ SteamOS and Steam's existing Proton installation. If Master Chief Collection
 runs on the Deck, the necessary Proton installation will normally already be
 available.
 
-Proton is launched inside Valve's **Steam Linux Runtime 3.0 (sniper)**
-container. This avoids host-library errors such as `GLIBC_2.38 not found` and
-`wine could not load ntdll.so`. If the runtime is missing, open Steam in Desktop
-Mode, select **Library > Tools**, search for **Steam Linux Runtime 3.0
-(sniper)**, install it, and rerun the one-command installer.
+Proton is launched inside the matching Valve container: **Steam Linux Runtime
+4.0** for Proton 11 or newer, **3.0 (sniper)** for Proton 8-10, or **2.0
+(soldier)** for Proton 5.13-7. This avoids host-library errors such as
+`GLIBC_2.38 not found` and `wine could not load ntdll.so`. If the required
+runtime is missing, the installer names it and gives its Steam app ID. Open
+Steam in Desktop Mode, select **Library > Tools**, install that runtime, and
+rerun the one-command installer.
 
 See Valve's [Steam Deck Desktop FAQ](https://help.steampowered.com/en/faqs/view/671A-4453-E8D2-323C)
 for its current Desktop Mode and software-installation guidance.
@@ -115,9 +117,15 @@ installer cache.
 ### `GLIBC_2.38 not found` or `wine could not load ntdll.so`
 
 Update and rerun the installer using the one-command installation above. Older
-versions invoked Proton directly; version 1.0.1 and newer run it through
-Steam's `pressure-vessel` runtime. Do not disable SteamOS's read-only mode or
-replace its glibc.
+versions invoked Proton directly, and version 1.0.1 always selected Runtime 3.
+Version 1.0.2 and newer inspect the installed Proton and select its matching
+runtime. Do not disable SteamOS's read-only mode or replace its glibc.
+
+To print the selected Proton and runtime versions for troubleshooting:
+
+```bash
+~/.local/share/halo-ce/halo-ce-deck diagnose
+```
 
 ## Credits
 
