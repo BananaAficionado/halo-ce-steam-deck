@@ -1,0 +1,387 @@
+#!/usr/bin/env bash
+# Halo Custom Edition manager for Steam Deck / SteamOS.
+set -Eeuo pipefail
+
+readonly TOOL_VERSION="1.0.0"
+readonly APP_ID="halo-ce"
+readonly APP_NAME="Halo Custom Edition"
+readonly DEFAULT_ROOT="${XDG_DATA_HOME:-$HOME/.local/share}/halo-ce"
+readonly CACHE_ROOT="${XDG_CACHE_HOME:-$HOME/.cache}/halo-ce-installer"
+readonly DESKTOP_ROOT="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+
+readonly SETUP_URL="http://vaporeon.io/hosted/halo/original_files/halocesetup_en_1.00.exe"
+readonly SETUP_SHA256="011b03b61634561d7c1b6090e7229fe0a2df40de2c2a14b45ac8f0455d5d990f"
+readonly PATCH_URL="https://web.archive.org/web/20141022155617id_/http://halo.bungie.net/images/games/halopc/patch/110/haloce-patch-1.0.10.exe"
+readonly PATCH_SHA256="33818f3f56b7dddc8c61d654af6567c9c5b9220ca75d6ac23a52611038257508"
+readonly REFINED_URL="http://vaporeon.io/hosted/halo/refined/halo_refined_custom_edition_en_v5.01.7z"
+readonly REFINED_SHA256="d0aae456ea2408b92b2b89c21228470b0fad9896c6969fa41cef8052e0ddd5ba"
+readonly CHIMERA_URL="https://github.com/SnowyMouse/chimera/releases/download/1.0.0r1224/chimera-1.0.0r1224.7z"
+readonly CHIMERA_SHA256="b75624a0397c21dd4670d9be4d94742b0dd07f56615f3f45da020ddff0c9bf79"
+
+APP_ROOT="${HALO_CE_ROOT:-$DEFAULT_ROOT}"
+COMPAT_ROOT="$APP_ROOT/compatdata"
+PREFIX="$COMPAT_ROOT/pfx"
+CONFIG_FILE="$APP_ROOT/config"
+GAME_DIR=""
+PROTON="${HALO_CE_PROTON:-}"
+STEAM_ROOT=""
+WITH_REFINED=1
+WITH_CHIMERA=1
+ASSUME_YES=0
+
+info() { printf '\n\033[1;34m==>\033[0m %s\n' "$*"; }
+warn() { printf '\033[1;33mWarning:\033[0m %s\n' "$*" >&2; }
+die() { printf '\033[1;31mError:\033[0m %s\n' "$*" >&2; exit 1; }
+have() { command -v "$1" >/dev/null 2>&1; }
+
+usage() {
+  cat <<'EOF'
+Halo Custom Edition for Steam Deck
+
+Usage: halo-ce-deck [command] [options] [-- Halo arguments]
+
+Commands:
+  install       Install or repair Halo CE, patch 1.10, Refined and Chimera
+  run           Launch Halo CE
+  host          Launch Halo CE on UDP port 2302 for hosting a LAN game
+  server        Launch haloceded.exe (if the installer supplied it)
+  verify        Check the installation and cached downloads
+  paths         Print the installation paths
+  uninstall     Remove this tool and its dedicated Proton prefix
+  help          Show this help
+
+Install options:
+  --without-refined    Do not install Halo Refined maps
+  --without-chimera    Do not install Chimera
+  --proton PATH        Use a particular Proton installation or proton script
+  --root PATH          Install under PATH instead of ~/.local/share/halo-ce
+  --yes                Do not prompt before uninstalling
+
+Environment overrides: HALO_CE_ROOT, HALO_CE_PROTON
+EOF
+}
+
+set_root() {
+  APP_ROOT="$1"
+  COMPAT_ROOT="$APP_ROOT/compatdata"
+  PREFIX="$COMPAT_ROOT/pfx"
+  CONFIG_FILE="$APP_ROOT/config"
+}
+
+find_steam_root() {
+  local candidate
+  for candidate in \
+    "$HOME/.local/share/Steam" \
+    "$HOME/.steam/steam" \
+    "$HOME/.steam/root"; do
+    if [[ -d "$candidate/steamapps" ]]; then
+      STEAM_ROOT="$(readlink -f "$candidate")"
+      return 0
+    fi
+  done
+  return 1
+}
+
+find_proton() {
+  if [[ -n "$PROTON" ]]; then
+    [[ -d "$PROTON" ]] && PROTON="$PROTON/proton"
+    if [[ -x "$PROTON" ]]; then return; fi
+    warn "Configured Proton no longer exists; searching Steam libraries again."
+    PROTON=""
+  fi
+
+  local -a candidates=()
+  local path
+  find_steam_root || true
+  while IFS= read -r -d '' path; do candidates+=("$path"); done < <(
+    find \
+      "$HOME/.local/share/Steam/steamapps/common" \
+      "$HOME/.steam/root/steamapps/common" \
+      "$HOME/.local/share/Steam/compatibilitytools.d" \
+      "$HOME/.steam/root/compatibilitytools.d" \
+      /run/media/deck/*/steamapps/common \
+      -maxdepth 3 -type f -name proton -path '*Proton*' -print0 2>/dev/null || true
+  )
+  ((${#candidates[@]})) || die "No Proton installation found. In Steam, install Proton 9 or newer (Settings > Compatibility), then retry."
+  PROTON="$(printf '%s\n' "${candidates[@]}" | sort -V | tail -n 1)"
+}
+
+load_config() {
+  [[ -f "$CONFIG_FILE" ]] || return 0
+  local key value
+  while IFS='=' read -r key value; do
+    case "$key" in
+      proton) [[ -z "$PROTON" ]] && PROTON="$value" ;;
+      game_dir) GAME_DIR="$value" ;;
+      steam_root) STEAM_ROOT="$value" ;;
+    esac
+  done < "$CONFIG_FILE"
+}
+
+save_config() {
+  mkdir -p "$APP_ROOT"
+  {
+    printf 'proton=%s\n' "$PROTON"
+    printf 'game_dir=%s\n' "$GAME_DIR"
+    printf 'steam_root=%s\n' "$STEAM_ROOT"
+  } > "$CONFIG_FILE"
+}
+
+proton_run() {
+  [[ -x "$PROTON" ]] || find_proton
+  [[ -n "$STEAM_ROOT" ]] || find_steam_root || STEAM_ROOT="$HOME/.local/share/Steam"
+  mkdir -p "$COMPAT_ROOT"
+  STEAM_COMPAT_CLIENT_INSTALL_PATH="$STEAM_ROOT" \
+  STEAM_COMPAT_DATA_PATH="$COMPAT_ROOT" \
+  STEAM_COMPAT_APP_ID=0 SteamAppId=0 SteamGameId=0 \
+    "$PROTON" run "$@"
+}
+
+sha_ok() {
+  [[ -f "$1" ]] && printf '%s  %s\n' "$2" "$1" | sha256sum --check --status
+}
+
+download() {
+  local url="$1" output="$2" expected="$3"
+  if sha_ok "$output" "$expected"; then
+    printf 'Using cached %s\n' "$(basename "$output")"
+    return
+  fi
+  rm -f "$output.part"
+  info "Downloading $(basename "$output")"
+  curl --fail --location --retry 3 --continue-at - --output "$output.part" "$url"
+  sha_ok "$output.part" "$expected" || {
+    rm -f "$output.part"
+    die "SHA-256 check failed for $(basename "$output"). The server may have changed the file."
+  }
+  mv "$output.part" "$output"
+}
+
+extract_7z() {
+  local archive="$1" destination="$2"
+  rm -rf "$destination"
+  mkdir -p "$destination"
+  if have 7z; then
+    7z x -y "-o$destination" "$archive" >/dev/null
+  elif have 7zz; then
+    7zz x -y "-o$destination" "$archive" >/dev/null
+  elif have bsdtar; then
+    bsdtar -xf "$archive" -C "$destination"
+  else
+    die "No 7z extractor found. Install 'p7zip' with Discover, or make sure SteamOS's bsdtar is available."
+  fi
+}
+
+locate_game() {
+  local candidate
+  if [[ -n "$GAME_DIR" && -f "$GAME_DIR/haloce.exe" ]]; then return 0; fi
+  for candidate in \
+    "$PREFIX/drive_c/Program Files (x86)/Microsoft Games/Halo Custom Edition" \
+    "$PREFIX/drive_c/Program Files/Microsoft Games/Halo Custom Edition"; do
+    if [[ -f "$candidate/haloce.exe" ]]; then GAME_DIR="$candidate"; return 0; fi
+  done
+  GAME_DIR="$(find "$PREFIX/drive_c" -type f -iname haloce.exe -printf '%h\n' -quit 2>/dev/null || true)"
+  [[ -n "$GAME_DIR" && -f "$GAME_DIR/haloce.exe" ]]
+}
+
+install_refined() {
+  local archive="$CACHE_ROOT/halo_refined_custom_edition_en_v5.01.7z"
+  local unpack="$CACHE_ROOT/refined-unpacked"
+  local maps_dir
+  download "$REFINED_URL" "$archive" "$REFINED_SHA256"
+  info "Installing Halo Refined 5.01"
+  extract_7z "$archive" "$unpack"
+  maps_dir="$(find "$unpack" -type d -iname maps -print -quit)"
+  [[ -n "$maps_dir" ]] || die "The Refined archive did not contain a maps directory."
+  mkdir -p "$GAME_DIR/maps"
+  cp -af "$maps_dir/." "$GAME_DIR/maps/"
+  touch "$APP_ROOT/.refined-installed"
+}
+
+install_chimera() {
+  local archive="$CACHE_ROOT/chimera-1.0.0r1224.7z"
+  local unpack="$CACHE_ROOT/chimera-unpacked"
+  local strings chimera_dir
+  download "$CHIMERA_URL" "$archive" "$CHIMERA_SHA256"
+  info "Installing Chimera 1.0.0r1224"
+  extract_7z "$archive" "$unpack"
+  strings="$(find "$unpack" -type f -iname strings.dll -print -quit)"
+  [[ -n "$strings" ]] || die "The Chimera archive did not contain strings.dll."
+  chimera_dir="$(dirname "$strings")"
+  if [[ -f "$GAME_DIR/strings.dll" && ! -f "$GAME_DIR/strings.pre-chimera.dll" ]]; then
+    cp -a "$GAME_DIR/strings.dll" "$GAME_DIR/strings.pre-chimera.dll"
+  fi
+  cp -af "$strings" "$GAME_DIR/strings.dll"
+  [[ -f "$chimera_dir/chimera.ini" ]] && cp -af "$chimera_dir/chimera.ini" "$GAME_DIR/"
+  [[ -d "$chimera_dir/fonts" ]] && cp -af "$chimera_dir/fonts" "$GAME_DIR/"
+  touch "$APP_ROOT/.chimera-installed"
+}
+
+write_desktop_entry() {
+  local name="$1" comment="$2" command="$3" file="$4"
+  mkdir -p "$DESKTOP_ROOT"
+  cat > "$DESKTOP_ROOT/$file.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=$name
+Comment=$comment
+Exec="$APP_ROOT/halo-ce-deck" $command
+Terminal=false
+Categories=Game;
+StartupNotify=true
+EOF
+  chmod +x "$DESKTOP_ROOT/$file.desktop"
+}
+
+install_shortcuts() {
+  if [[ "$(readlink -f "$0")" != "$(readlink -f "$APP_ROOT/halo-ce-deck" 2>/dev/null || true)" ]]; then
+    install -m 0755 "$(readlink -f "$0")" "$APP_ROOT/halo-ce-deck"
+  fi
+  write_desktop_entry "$APP_NAME" "Play Halo Custom Edition" run halo-ce
+  write_desktop_entry "Halo CE - Host LAN" "Host a Halo Custom Edition LAN game on UDP 2302" host halo-ce-host-lan
+  write_desktop_entry "Halo CE Dedicated Server" "Run the Halo Custom Edition dedicated server" server halo-ce-server
+  if have update-desktop-database; then update-desktop-database "$DESKTOP_ROOT" >/dev/null 2>&1 || true; fi
+
+  if have steamos-add-to-steam && [[ ! -f "$APP_ROOT/.steam-shortcut-added" ]]; then
+    if steamos-add-to-steam "$DESKTOP_ROOT/halo-ce.desktop" >/dev/null 2>&1; then
+      touch "$APP_ROOT/.steam-shortcut-added"
+      info "Added Halo Custom Edition to Steam"
+    else
+      warn "Could not add the shortcut automatically. In Desktop Mode, right-click the Halo CE launcher and choose 'Add to Steam'."
+    fi
+  fi
+}
+
+patch_is_110() {
+  local output=""
+  output="$(proton_run reg query 'HKLM\Software\Microsoft\Microsoft Games\Halo CE' /v Version 2>/dev/null || true)"
+  output+="$(proton_run reg query 'HKCU\Software\Microsoft\Microsoft Games\Halo CE' /v Version 2>/dev/null || true)"
+  grep -Eq '01\.00\.10\.0621|(^|[^0-9])1\.10([^0-9]|$)' <<< "$output"
+}
+
+do_install() {
+  have curl || die "curl is required (it is included with SteamOS)."
+  have sha256sum || die "sha256sum is required (it is included with SteamOS)."
+  mkdir -p "$APP_ROOT" "$CACHE_ROOT"
+  touch "$APP_ROOT/.halo-ce-deck-root"
+  load_config
+  find_proton
+  find_steam_root || die "Steam was not found. Start Steam once in Desktop Mode, then retry."
+
+  local setup="$CACHE_ROOT/halocesetup_en_1.00.exe"
+  local patch="$CACHE_ROOT/haloce-patch-1.0.10.exe"
+  download "$SETUP_URL" "$setup" "$SETUP_SHA256"
+  download "$PATCH_URL" "$patch" "$PATCH_SHA256"
+
+  if ! locate_game; then
+    info "Starting the original Halo Custom Edition installer"
+    printf '%s\n' \
+      "Enter your own legacy Halo PC/Custom Edition product key when asked." \
+      "MCC ownership does not include this legacy key." \
+      "Keep the default installation directory."
+    proton_run "$setup"
+    locate_game || die "haloce.exe was not found after setup. Rerun and keep the installer's default directory."
+  else
+    info "Existing Halo Custom Edition installation found"
+  fi
+
+  if [[ ! -f "$APP_ROOT/.patch-1.10-installed" ]] || ! patch_is_110; then
+    info "Starting the official Halo CE 1.10 patch"
+    (cd "$GAME_DIR" && proton_run "$patch")
+    if patch_is_110; then
+      touch "$APP_ROOT/.patch-1.10-installed"
+    else
+      die "The registry does not report Halo CE 1.10. The patch may have been cancelled; rerun the installer."
+    fi
+  fi
+
+  ((WITH_REFINED)) && install_refined
+  ((WITH_CHIMERA)) && install_chimera
+  save_config
+  install_shortcuts
+
+  info "Installation complete"
+  printf '%s\n' \
+    "Game files: $GAME_DIR" \
+    "Launcher:   $APP_ROOT/halo-ce-deck" \
+    "LAN host:   run '$APP_ROOT/halo-ce-deck host', then Multiplayer > Create Game > LAN" \
+    "LAN join:   run the game, then Multiplayer > Join Game > LAN" \
+    "Ports:      allow UDP 2302-2303 on the host if you enabled a firewall"
+}
+
+launch_game() {
+  local mode="$1"; shift
+  load_config
+  find_proton
+  locate_game || die "Halo CE is not installed. Run '$0 install' first."
+  cd "$GAME_DIR"
+  case "$mode" in
+    run) exec env STEAM_COMPAT_CLIENT_INSTALL_PATH="${STEAM_ROOT:-$HOME/.local/share/Steam}" STEAM_COMPAT_DATA_PATH="$COMPAT_ROOT" STEAM_COMPAT_APP_ID=0 SteamAppId=0 SteamGameId=0 "$PROTON" run "$GAME_DIR/haloce.exe" -novideo -console "$@" ;;
+    host) exec env STEAM_COMPAT_CLIENT_INSTALL_PATH="${STEAM_ROOT:-$HOME/.local/share/Steam}" STEAM_COMPAT_DATA_PATH="$COMPAT_ROOT" STEAM_COMPAT_APP_ID=0 SteamAppId=0 SteamGameId=0 "$PROTON" run "$GAME_DIR/haloce.exe" -novideo -console -port 2302 "$@" ;;
+    server)
+      [[ -f "$GAME_DIR/haloceded.exe" ]] || die "haloceded.exe is not present. You can still host through Multiplayer > Create Game > LAN."
+      exec env STEAM_COMPAT_CLIENT_INSTALL_PATH="${STEAM_ROOT:-$HOME/.local/share/Steam}" STEAM_COMPAT_DATA_PATH="$COMPAT_ROOT" STEAM_COMPAT_APP_ID=0 SteamAppId=0 SteamGameId=0 "$PROTON" run "$GAME_DIR/haloceded.exe" -port 2302 "$@"
+      ;;
+  esac
+}
+
+do_verify() {
+  local failures=0
+  load_config
+  if locate_game; then printf 'OK  %s\n' "$GAME_DIR/haloce.exe"; else printf 'MISSING haloce.exe\n'; failures=1; fi
+  if [[ -f "$APP_ROOT/.chimera-installed" && -n "$GAME_DIR" && -f "$GAME_DIR/strings.dll" ]]; then printf 'OK  strings.dll (Chimera loader)\n'; else printf 'INFO Chimera is not installed\n'; fi
+  if [[ -n "$GAME_DIR" && -f "$GAME_DIR/maps/a10.map" ]]; then printf 'OK  Refined campaign maps\n'; else printf 'INFO Refined maps were not detected\n'; fi
+  if [[ -n "$PROTON" && -x "$PROTON" ]]; then printf 'OK  %s\n' "$PROTON"; else printf 'MISSING configured Proton\n'; failures=1; fi
+  local file expected
+  while read -r file expected; do
+    [[ -f "$CACHE_ROOT/$file" ]] || continue
+    if sha_ok "$CACHE_ROOT/$file" "$expected"; then printf 'OK  cached %s\n' "$file"; else printf 'BAD cached %s\n' "$file"; failures=1; fi
+  done <<EOF
+halocesetup_en_1.00.exe $SETUP_SHA256
+haloce-patch-1.0.10.exe $PATCH_SHA256
+halo_refined_custom_edition_en_v5.01.7z $REFINED_SHA256
+chimera-1.0.0r1224.7z $CHIMERA_SHA256
+EOF
+  return "$failures"
+}
+
+do_uninstall() {
+  local resolved_root resolved_home
+  resolved_root="$(readlink -m "$APP_ROOT")"
+  resolved_home="$(readlink -m "$HOME")"
+  [[ "$resolved_root" != "/" && "$resolved_root" != "$resolved_home" ]] || die "Refusing to remove unsafe path: $resolved_root"
+  [[ -f "$APP_ROOT/.halo-ce-deck-root" ]] || die "Refusing to remove an unmarked directory: $APP_ROOT"
+  if (( ! ASSUME_YES )); then
+    printf "Remove Halo CE, its saves, and its dedicated Proton prefix at %s? [y/N] " "$APP_ROOT"
+    read -r answer
+    [[ "$answer" == [yY] || "$answer" == [yY][eE][sS] ]] || exit 0
+  fi
+  rm -f "$DESKTOP_ROOT/halo-ce.desktop" "$DESKTOP_ROOT/halo-ce-host-lan.desktop" "$DESKTOP_ROOT/halo-ce-server.desktop"
+  rm -rf "$APP_ROOT"
+  info "Removed $APP_ROOT. Download cache retained at $CACHE_ROOT."
+}
+
+command_name="${1:-install}"
+[[ $# -gt 0 ]] && shift || true
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --without-refined) WITH_REFINED=0; shift ;;
+    --without-chimera) WITH_CHIMERA=0; shift ;;
+    --proton) [[ $# -ge 2 ]] || die "--proton needs a path"; PROTON="$2"; shift 2 ;;
+    --root) [[ $# -ge 2 ]] || die "--root needs a path"; set_root "$2"; shift 2 ;;
+    --yes) ASSUME_YES=1; shift ;;
+    --) shift; break ;;
+    -h|--help) usage; exit 0 ;;
+    *) break ;;
+  esac
+done
+
+case "$command_name" in
+  install) do_install ;;
+  run|host|server) launch_game "$command_name" "$@" ;;
+  verify) do_verify ;;
+  paths) load_config; printf 'root=%s\nprefix=%s\ngame=%s\nproton=%s\ncache=%s\n' "$APP_ROOT" "$PREFIX" "$GAME_DIR" "$PROTON" "$CACHE_ROOT" ;;
+  uninstall) do_uninstall ;;
+  help|-h|--help) usage ;;
+  *) usage >&2; die "Unknown command: $command_name" ;;
+esac
