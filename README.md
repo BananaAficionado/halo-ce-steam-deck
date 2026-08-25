@@ -1,35 +1,71 @@
 # Halo Custom Edition for Steam Deck
 
-An easy installer for Halo Custom Edition on Steam Deck. It uses Steam's copy
-of Proton and installs:
+Install Halo Custom Edition, the official 1.10 patch, Halo Refined, and Chimera
+with one command. The game gets its own Proton prefix and shortcuts for playing
+and hosting LAN games.
 
-- Halo Custom Edition
-- Official patch 1.10
-- Halo Refined 5.01
-- Chimera 1.0.0r1224
-- LAN hosting and joining shortcuts
+## Installation
 
-## Install
+### 1. Switch to Desktop Mode
 
-1. Switch the Steam Deck to **Desktop Mode**.
-2. In Steam, make sure a recent version of Proton is installed.
-3. Download this repository with **Code > Download ZIP**, then extract it.
-4. Open a terminal inside the extracted folder and run:
+1. Press the **STEAM** button.
+2. Select **Power**.
+3. Select **Switch to Desktop** and wait for the KDE desktop to appear.
+
+In Desktop Mode:
+
+- Move the pointer with the right trackpad and click with **R2**.
+- Press **STEAM + X** to show the on-screen keyboard.
+- A physical keyboard makes entering the Halo key easier, but is not required.
+
+### 2. Open a terminal
+
+Select the application launcher in the bottom-left corner, search for
+**Konsole**, and open it.
+
+### 3. Run one command
+
+Paste this command into Konsole and press Enter:
 
 ```bash
-bash halo-ce-deck install
+curl -fsSL https://raw.githubusercontent.com/BananaAficionado/halo-ce-steam-deck/main/install.sh | bash
 ```
 
-5. Follow the original Halo setup windows. Enter your own legitimate original
-   Halo PC/Custom Edition key and keep the default installation folder.
-6. Let the 1.10 patch finish. Refined and Chimera install automatically.
+The original Halo setup windows will open. Enter your own legitimate original
+Halo PC/Custom Edition key, keep the default installation folder, and let the
+1.10 patch finish. Refined and Chimera are installed automatically.
 
-The installer normally adds **Halo Custom Edition** to Steam. If it does not,
-right-click its launcher in Desktop Mode and select **Add to Steam**.
+This is a one-command installer, but the original graphical Halo setup still
+requires you to enter the key and click through its licence and installation
+screens.
+
+### 4. Return to Gaming Mode
+
+Double-click **Return to Gaming Mode** on the desktop. Halo Custom Edition
+should appear in Steam under **Library > Non-Steam**.
+
+If it is missing, return to Desktop Mode, open Steam, select **Add a Game > Add
+a Non-Steam Game**, and add **Halo Custom Edition**.
 
 > Master Chief Collection ownership does not include an original Halo PC key.
 > This project does not contain shared keys, modified executables, or a key
 > check bypass.
+
+## Does SteamOS have a package manager?
+
+Yes. SteamOS includes the **Discover** software centre, which installs Flatpak
+apps to the writable part of the Deck. It also has Arch Linux's `pacman`, but
+the SteamOS system image is read-only and packages installed with `pacman` may
+be removed by a SteamOS update.
+
+This installer deliberately needs neither Discover, `pacman`, `sudo`, nor a
+disabled read-only system partition. It uses utilities already included with
+SteamOS and Steam's existing Proton installation. If Master Chief Collection
+runs on the Deck, the necessary Proton installation will normally already be
+available.
+
+See Valve's [Steam Deck Desktop FAQ](https://help.steampowered.com/en/faqs/view/671A-4453-E8D2-323C)
+for its current Desktop Mode and software-installation guidance.
 
 ## LAN play
 
@@ -37,8 +73,7 @@ To host, open **Halo CE - Host LAN**, then choose:
 
 **Multiplayer > Create Game > LAN**
 
-To join, open Halo CE on another computer connected to the same network, then
-choose:
+To join, open Halo CE on another computer on the same network, then choose:
 
 **Multiplayer > Join Game > LAN**
 
@@ -47,15 +82,29 @@ blocking, and make sure Wi-Fi client/AP isolation is disabled.
 
 ## Other commands
 
+After installation, these commands are available in Desktop Mode:
+
 ```bash
-bash halo-ce-deck run       # Start the game
-bash halo-ce-deck host      # Start in LAN-host mode
-bash halo-ce-deck verify    # Check the installation
-bash halo-ce-deck uninstall # Remove the game and its Proton prefix
+~/.local/share/halo-ce/halo-ce-deck run       # Start the game
+~/.local/share/halo-ce/halo-ce-deck host      # Start in LAN-host mode
+~/.local/share/halo-ce/halo-ce-deck verify    # Check the installation
+~/.local/share/halo-ce/halo-ce-deck uninstall # Remove the game and prefix
 ```
 
 Everything is installed under `~/.local/share/halo-ce`. Downloads are verified
 with SHA-256 hashes and cached under `~/.cache/halo-ce-installer`.
+
+## Manual/offline-friendly installation
+
+Instead of the one-line bootstrap, download this repository with **Code >
+Download ZIP**, extract it, open Konsole in the extracted folder, and run:
+
+```bash
+bash halo-ce-deck install
+```
+
+The game files still need to be downloaded once unless they are already in the
+installer cache.
 
 ## Credits
 
