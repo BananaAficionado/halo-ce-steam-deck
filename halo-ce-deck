@@ -2,7 +2,7 @@
 # Halo Custom Edition manager for Steam Deck / SteamOS.
 set -Eeuo pipefail
 
-readonly TOOL_VERSION="1.0.2"
+readonly TOOL_VERSION="1.0.3"
 readonly APP_ID="halo-ce"
 readonly APP_NAME="Halo Custom Edition"
 readonly DEFAULT_ROOT="${XDG_DATA_HOME:-$HOME/.local/share}/halo-ce"
@@ -17,6 +17,8 @@ readonly REFINED_URL="http://vaporeon.io/hosted/halo/refined/halo_refined_custom
 readonly REFINED_SHA256="d0aae456ea2408b92b2b89c21228470b0fad9896c6969fa41cef8052e0ddd5ba"
 readonly CHIMERA_URL="https://github.com/SnowyMouse/chimera/releases/download/1.0.0r1224/chimera-1.0.0r1224.7z"
 readonly CHIMERA_SHA256="b75624a0397c21dd4670d9be4d94742b0dd07f56615f3f45da020ddff0c9bf79"
+readonly VCRUN6_URL="https://download.microsoft.com/download/vc60pro/Update/2/W9XNT4/EN-US/VC6RedistSetup_deu.exe"
+readonly VCRUN6_SHA256="c2eb91d9c4448d50e46a32fecbcc3b418706d002beab9b5f4981de552098cee7"
 
 APP_ROOT="${HALO_CE_ROOT:-$DEFAULT_ROOT}"
 COMPAT_ROOT="$APP_ROOT/compatdata"
@@ -276,6 +278,35 @@ extract_7z() {
   fi
 }
 
+find_mfc42() {
+  find "$PREFIX/drive_c/windows/system32" "$PREFIX/drive_c/windows/syswow64" \
+    -maxdepth 1 -type f -iname mfc42.dll -print -quit 2>/dev/null || true
+}
+
+install_vcrun6() {
+  local redist="$CACHE_ROOT/VC6RedistSetup_deu.exe"
+  local windows_temp="$PREFIX/drive_c/windows/temp/halo-vcrun6"
+  local inner_redist="$windows_temp/vcredist.exe"
+  local mfc42=""
+
+  if [[ -f "$APP_ROOT/.vcrun6-installed" && -n "$(find_mfc42)" ]]; then return; fi
+  download "$VCRUN6_URL" "$redist" "$VCRUN6_SHA256"
+  info "Installing Microsoft Visual C++ 6 runtime for Halo setup"
+
+  # Initialize the prefix, then use Microsoft's outer package to extract its
+  # redistributable. This follows the Winetricks vcrun6 recipe without needing
+  # cabextract or a system-wide Winetricks installation.
+  proton_run 'C:\windows\system32\wineboot.exe' -u
+  mkdir -p "$windows_temp"
+  proton_run "$redist" '/T:C:\windows\temp\halo-vcrun6' /c /q
+  [[ -f "$inner_redist" ]] || die "Visual C++ 6 package did not extract vcredist.exe."
+  proton_run "$inner_redist" /q
+
+  mfc42="$(find_mfc42)"
+  [[ -n "$mfc42" ]] || die "Visual C++ 6 setup completed but mfc42.dll was not installed."
+  touch "$APP_ROOT/.vcrun6-installed"
+}
+
 locate_game() {
   local candidate
   if [[ -n "$GAME_DIR" && -f "$GAME_DIR/haloce.exe" ]]; then return 0; fi
@@ -382,6 +413,7 @@ do_install() {
   local patch="$CACHE_ROOT/haloce-patch-1.0.10.exe"
   download "$SETUP_URL" "$setup" "$SETUP_SHA256"
   download "$PATCH_URL" "$patch" "$PATCH_SHA256"
+  install_vcrun6
 
   if ! locate_game; then
     info "Starting the original Halo Custom Edition installer"
@@ -440,6 +472,7 @@ do_verify() {
   load_config
   if locate_game; then printf 'OK  %s\n' "$GAME_DIR/haloce.exe"; else printf 'MISSING haloce.exe\n'; failures=1; fi
   if [[ -f "$APP_ROOT/.chimera-installed" && -n "$GAME_DIR" && -f "$GAME_DIR/strings.dll" ]]; then printf 'OK  strings.dll (Chimera loader)\n'; else printf 'INFO Chimera is not installed\n'; fi
+  if [[ -n "$(find_mfc42)" ]]; then printf 'OK  mfc42.dll (Halo setup dependency)\n'; else printf 'MISSING mfc42.dll (Halo setup dependency)\n'; failures=1; fi
   if [[ -n "$GAME_DIR" && -f "$GAME_DIR/maps/a10.map" ]]; then printf 'OK  Refined campaign maps\n'; else printf 'INFO Refined maps were not detected\n'; fi
   if [[ -n "$PROTON" && -x "$PROTON" ]]; then printf 'OK  %s\n' "$PROTON"; else printf 'MISSING configured Proton\n'; failures=1; fi
   if find_runtime 2>/dev/null; then printf 'OK  %s\n' "$RUNTIME_ENTRY"; else printf 'MISSING %s (app ID %s)\n' "$RUNTIME_LABEL" "$RUNTIME_APPID"; failures=1; fi
@@ -457,6 +490,7 @@ EOF
 }
 
 do_diagnose() {
+  local mfc42
   load_config
   printf 'halo-ce-deck=%s\n' "$TOOL_VERSION"
   printf 'kernel=%s\n' "$(uname -a 2>/dev/null || echo unavailable)"
@@ -478,6 +512,8 @@ do_diagnose() {
     printf 'required_runtime=MISSING %s (app ID %s)\n' "$RUNTIME_LABEL" "$RUNTIME_APPID"
     return 1
   fi
+  mfc42="$(find_mfc42)"
+  printf 'mfc42=%s\n' "${mfc42:-missing}"
 }
 
 do_uninstall() {

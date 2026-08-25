@@ -127,6 +127,14 @@ To print the selected Proton and runtime versions for troubleshooting:
 ~/.local/share/halo-ce/halo-ce-deck diagnose
 ```
 
+### `Cannot load PidGen.dll`
+
+Close the failed Halo installer and rerun the one-command installation above.
+Halo's product-key component requires the legacy Microsoft Visual C++ 6
+`mfc42.dll`. Version 1.0.3 and newer installs the official Microsoft runtime
+inside Halo's isolated prefix before opening Halo setup. It does not install
+anything into SteamOS itself.
+
 ## Credits
 
 Inspired by [nix-haloce](https://github.com/conroy-cheers/nix-haloce).

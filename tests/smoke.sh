@@ -19,6 +19,8 @@ grep -Fq 'halo-ce-steam-deck/main/halo-ce-deck' "$bootstrap"
 grep -Fq 'SteamLinuxRuntime_sniper' "$manager"
 grep -Fq 'SteamLinuxRuntime_4' "$manager"
 grep -Fq -- '--verb=waitforexitandrun' "$manager"
+grep -Fq 'VC6RedistSetup_deu.exe' "$manager"
+grep -Fq 'mfc42.dll' "$manager"
 
 fake_root="$test_home/Halo Root"
 fake_steam="$test_home/.local/share/Steam"
