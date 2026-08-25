@@ -31,13 +31,14 @@ Paste this command into Konsole and press Enter:
 curl -fsSL https://raw.githubusercontent.com/BananaAficionado/halo-ce-steam-deck/main/install.sh | bash
 ```
 
-The original Halo setup windows will open. Enter your own legitimate original
-Halo PC/Custom Edition key, keep the default installation folder, and let the
-1.10 patch finish. Refined and Chimera are installed automatically.
+Konsole securely asks for your own legitimate original Halo PC/Custom Edition
+key. It is hidden while typing. The original licence window then opens; read it
+and select **Accept**. The remaining setup screens, official 1.10 patch,
+Refined, Chimera, and Steam shortcuts are handled automatically.
 
-This is a one-command installer, but the original graphical Halo setup still
-requires you to enter the key and click through its licence and installation
-screens.
+The key is kept only in a temporary file readable by your account and is
+deleted as soon as setup finishes. It is never placed in the command, shell
+history, process arguments, logs, repository, or installed configuration.
 
 ### 4. Return to Gaming Mode
 
@@ -50,6 +51,9 @@ a Non-Steam Game**, and add **Halo Custom Edition**.
 > Master Chief Collection ownership does not include an original Halo PC key.
 > This project does not contain shared keys, modified executables, or a key
 > check bypass.
+
+To use the original setup manually instead of automatic screen handling,
+download the repository and run `bash halo-ce-deck install --manual-setup`.
 
 ## Does SteamOS have a package manager?
 

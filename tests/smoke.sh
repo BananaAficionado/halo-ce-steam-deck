@@ -21,6 +21,8 @@ grep -Fq 'SteamLinuxRuntime_4' "$manager"
 grep -Fq -- '--verb=waitforexitandrun' "$manager"
 grep -Fq 'VC6RedistSetup_deu.exe' "$manager"
 grep -Fq 'mfc42.dll' "$manager"
+grep -Fq 'AutoHotkey_2.0.26.zip' "$manager"
+grep -Fq 'prompt_halo_key' "$manager"
 
 fake_root="$test_home/Halo Root"
 fake_steam="$test_home/.local/share/Steam"

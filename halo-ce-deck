@@ -2,7 +2,7 @@
 # Halo Custom Edition manager for Steam Deck / SteamOS.
 set -Eeuo pipefail
 
-readonly TOOL_VERSION="1.0.3"
+readonly TOOL_VERSION="1.1.0"
 readonly APP_ID="halo-ce"
 readonly APP_NAME="Halo Custom Edition"
 readonly DEFAULT_ROOT="${XDG_DATA_HOME:-$HOME/.local/share}/halo-ce"
@@ -19,6 +19,8 @@ readonly CHIMERA_URL="https://github.com/SnowyMouse/chimera/releases/download/1.
 readonly CHIMERA_SHA256="b75624a0397c21dd4670d9be4d94742b0dd07f56615f3f45da020ddff0c9bf79"
 readonly VCRUN6_URL="https://download.microsoft.com/download/vc60pro/Update/2/W9XNT4/EN-US/VC6RedistSetup_deu.exe"
 readonly VCRUN6_SHA256="c2eb91d9c4448d50e46a32fecbcc3b418706d002beab9b5f4981de552098cee7"
+readonly AUTOHOTKEY_URL="https://github.com/AutoHotkey/AutoHotkey/releases/download/v2.0.26/AutoHotkey_2.0.26.zip"
+readonly AUTOHOTKEY_SHA256="43522aa3122a57784ac5db30abf85c2244475c36acd7796e2c993355f9e926ae"
 
 APP_ROOT="${HALO_CE_ROOT:-$DEFAULT_ROOT}"
 COMPAT_ROOT="$APP_ROOT/compatdata"
@@ -34,6 +36,8 @@ RUNTIME_DIRNAME=""
 WITH_REFINED=1
 WITH_CHIMERA=1
 ASSUME_YES=0
+AUTOMATE_SETUP=1
+SETUP_AUTOMATION_EXE=""
 
 info() { printf '\n\033[1;34m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33mWarning:\033[0m %s\n' "$*" >&2; }
@@ -60,6 +64,7 @@ Commands:
 Install options:
   --without-refined    Do not install Halo Refined maps
   --without-chimera    Do not install Chimera
+  --manual-setup       Do not automate the original Halo setup screens
   --proton PATH        Use a particular Proton installation or proton script
   --root PATH          Install under PATH instead of ~/.local/share/halo-ce
   --yes                Do not prompt before uninstalling
@@ -307,6 +312,149 @@ install_vcrun6() {
   touch "$APP_ROOT/.vcrun6-installed"
 }
 
+prepare_setup_automation() {
+  local archive="$CACHE_ROOT/AutoHotkey_2.0.26.zip"
+  local destination="$CACHE_ROOT/autohotkey-2.0.26"
+  download "$AUTOHOTKEY_URL" "$archive" "$AUTOHOTKEY_SHA256"
+  if [[ ! -f "$destination/AutoHotkey32.exe" ]]; then
+    extract_7z "$archive" "$destination"
+  fi
+  [[ -f "$destination/AutoHotkey32.exe" ]] || die "AutoHotkey32.exe was not found after extraction."
+  SETUP_AUTOMATION_EXE="$destination/AutoHotkey32.exe"
+}
+
+prompt_halo_key() {
+  local entered_key
+  [[ -r /dev/tty ]] || die "A terminal is required to enter the Halo key securely."
+  printf '\nEnter your own original Halo PC/Custom Edition key.\n' > /dev/tty
+  printf 'The key is hidden while typing: ' > /dev/tty
+  IFS= read -r -s entered_key < /dev/tty
+  printf '\n' > /dev/tty
+  entered_key="${entered_key//-/}"
+  entered_key="${entered_key// /}"
+  [[ "$entered_key" =~ ^[[:alnum:]]{25}$ ]] || die "The key must contain 25 letters/numbers (hyphens are optional)."
+  printf '%s' "$entered_key"
+}
+
+write_setup_automation() {
+  local script_path="$1"
+  cat > "$script_path" <<'AHK'
+#Requires AutoHotkey v2.0
+#SingleInstance Force
+SetTitleMatchMode(2)
+
+Fail(code) {
+    ExitApp(code)
+}
+
+WaitForWindow(title, timeoutSeconds := 120) {
+    if !WinWait(title, , timeoutSeconds)
+        Fail(10)
+    WinActivate(title)
+    WinWaitActive(title, , 10)
+}
+
+WaitForText(title, target, timeoutMilliseconds := 120000) {
+    started := A_TickCount
+    loop {
+        if WinExist(title) {
+            try windowText := WinGetText(title)
+            catch
+                windowText := ""
+            if InStr(windowText, target)
+                return true
+        }
+        if A_TickCount - started > timeoutMilliseconds
+            Fail(11)
+        Sleep(500)
+    }
+}
+
+if A_Args.Length < 1
+    Fail(2)
+key := Trim(FileRead(A_Args[1], "UTF-8"))
+key := RegExReplace(key, "[^A-Za-z0-9]")
+if StrLen(key) != 25
+    Fail(3)
+
+; The user must personally accept the original licence. Continue when its
+; window closes, then dismiss the old setup's sound-card warning.
+if WinWait("Halo - End User License Agreement", , 120) {
+    if !WinWaitClose("Halo - End User License Agreement", , 600)
+        Fail(12)
+}
+Sleep(2000)
+Send("{Enter}")
+
+setupTitle := "Halo Custom Edition Setup"
+WaitForWindow(setupTitle)
+Sleep(4000)
+Send("{Enter}")
+Sleep(4000)
+SendText(key)
+key := ""
+Sleep(500)
+Send("{Enter}")
+
+WaitForText(setupTitle, "&Next")
+Sleep(1000)
+Send("{Enter}")
+WaitForText(setupTitle, "Drive %c:")
+Sleep(1000)
+Send("{Enter}")
+WaitForText(setupTitle, "installed successfully!", 300000)
+WinActivate(setupTitle)
+Sleep(500)
+Send("{Enter}")
+ExitApp(0)
+AHK
+  chmod 600 "$script_path"
+}
+
+run_halo_setup() {
+  local setup="$1"
+  if (( ! AUTOMATE_SETUP )); then
+    proton_run "$setup"
+    return
+  fi
+
+  local ahk_exe key_file ahk_script halo_key automation_pid setup_status
+  prepare_setup_automation
+  ahk_exe="$SETUP_AUTOMATION_EXE"
+  key_file="$APP_ROOT/.setup-key"
+  ahk_script="$APP_ROOT/.setup-automation.ahk"
+  halo_key="$(prompt_halo_key)"
+  umask 077
+  printf '%s' "$halo_key" > "$key_file"
+  unset halo_key
+  write_setup_automation "$ahk_script"
+  cleanup_setup_secret() { rm -f "$key_file" "$ahk_script"; }
+  trap cleanup_setup_secret EXIT
+  trap 'cleanup_setup_secret; exit 130' INT TERM
+
+  info "Starting automated Halo setup"
+  printf '%s\n' "Read and accept the original licence in the Halo window; the remaining setup screens are automatic."
+  proton_run "$ahk_exe" "$ahk_script" "$key_file" &
+  automation_pid=$!
+  sleep 1
+  set +e
+  proton_run "$setup"
+  setup_status=$?
+  set -e
+
+  if ! locate_game; then
+    kill "$automation_pid" 2>/dev/null || true
+    wait "$automation_pid" 2>/dev/null || true
+    cleanup_setup_secret
+    trap - EXIT INT TERM
+    return "$setup_status"
+  fi
+
+  wait "$automation_pid" || warn "Setup automation exited with an error after Halo was installed."
+  cleanup_setup_secret
+  trap - EXIT INT TERM
+}
+
 locate_game() {
   local candidate
   if [[ -n "$GAME_DIR" && -f "$GAME_DIR/haloce.exe" ]]; then return 0; fi
@@ -398,6 +546,58 @@ patch_is_110() {
   grep -Eq '01\.00\.10\.0621|(^|[^0-9])1\.10([^0-9]|$)' <<< "$output"
 }
 
+apply_patch_110() {
+  local patch_source="$1"
+  local patch_payload="$GAME_DIR/_halopat.tmp"
+  local patch_payload_win game_dir_win relative_game_dir updater_pid patch_success=0 log_file=""
+  [[ -f "$GAME_DIR/haloupdate.exe" ]] || die "Halo setup did not install haloupdate.exe."
+  cp -f "$patch_source" "$patch_payload"
+  patch_payload_win="Z:$(printf '%s' "$patch_payload" | tr '/' '\134')"
+  relative_game_dir="${GAME_DIR#"$PREFIX/drive_c/"}"
+  [[ "$relative_game_dir" != "$GAME_DIR" ]] || die "Halo directory is outside the Proton C: drive: $GAME_DIR"
+  game_dir_win="C:\\$(printf '%s' "$relative_game_dir" | tr '/' '\134')"
+
+  while IFS= read -r log_file; do : > "$log_file"; done < <(
+    find "$PREFIX/drive_c/users" -path '*/AppData/Local/Temp/haloupdate.txt' -type f -print 2>/dev/null || true
+  )
+  log_file=""
+
+  for hive in HKLM HKCU; do
+    proton_run reg add "$hive\Software\Microsoft\Microsoft Games\Halo CE" /v "EXE Path" /d "$game_dir_win" /f
+    proton_run reg add "$hive\Software\Microsoft\Microsoft Games\Halo CE" /v Version /d "01.00.00.0609" /f
+    proton_run reg delete "$hive\Software\Microsoft\Microsoft Games\Halo CE" /v PendingVersion /f >/dev/null 2>&1 || true
+    proton_run reg add "$hive\Software\Microsoft\Microsoft Games\Halo CE" /v PendingVersion /d "01.00.10.0621" /f
+  done
+
+  info "Applying the official Halo CE 1.10 patch automatically"
+  (cd "$GAME_DIR" && proton_run "$GAME_DIR/haloupdate.exe" \
+    "processexe=\"$patch_payload_win\"" \
+    'updateversion="1.10"' \
+    'autoexecmode=1' \
+    'noextrawait=1' \
+    'programname=Halo Patch') &
+  updater_pid=$!
+
+  for _ in $(seq 1 180); do
+    log_file="$(find "$PREFIX/drive_c/users" -path '*/AppData/Local/Temp/haloupdate.txt' -print -quit 2>/dev/null || true)"
+    if [[ -n "$log_file" ]] && grep -Eq 'processrtp SUCCEEDED!|manual update SUCCEEDED!|processexe SUCCEEDED!|autoexec SUCCEEDED!' "$log_file"; then
+      patch_success=1
+      break
+    fi
+    if ! kill -0 "$updater_pid" 2>/dev/null; then break; fi
+    sleep 1
+  done
+
+  proton_run taskkill /f /im haloupdate.exe >/dev/null 2>&1 || true
+  wait "$updater_pid" 2>/dev/null || true
+  if (( ! patch_success )) && ! patch_is_110; then
+    [[ -n "$log_file" ]] && sed -n '1,120p' "$log_file" >&2 || true
+    rm -f "$patch_payload"
+    die "The automatic Halo 1.10 patch did not report success."
+  fi
+  rm -f "$patch_payload"
+}
+
 do_install() {
   have curl || die "curl is required (it is included with SteamOS)."
   have sha256sum || die "sha256sum is required (it is included with SteamOS)."
@@ -418,18 +618,17 @@ do_install() {
   if ! locate_game; then
     info "Starting the original Halo Custom Edition installer"
     printf '%s\n' \
-      "Enter your own legacy Halo PC/Custom Edition product key when asked." \
+      "Konsole will securely request your own legacy Halo PC/Custom Edition product key." \
       "MCC ownership does not include this legacy key." \
-      "Keep the default installation directory."
-    proton_run "$setup"
+      "Read and accept the original licence when its window appears."
+    run_halo_setup "$setup"
     locate_game || die "haloce.exe was not found after setup. Rerun and keep the installer's default directory."
   else
     info "Existing Halo Custom Edition installation found"
   fi
 
   if [[ ! -f "$APP_ROOT/.patch-1.10-installed" ]] || ! patch_is_110; then
-    info "Starting the official Halo CE 1.10 patch"
-    (cd "$GAME_DIR" && proton_run "$patch")
+    apply_patch_110 "$patch"
     if patch_is_110; then
       touch "$APP_ROOT/.patch-1.10-installed"
     else
@@ -538,6 +737,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --without-refined) WITH_REFINED=0; shift ;;
     --without-chimera) WITH_CHIMERA=0; shift ;;
+    --manual-setup) AUTOMATE_SETUP=0; shift ;;
     --proton) [[ $# -ge 2 ]] || die "--proton needs a path"; PROTON="$2"; shift 2 ;;
     --root) [[ $# -ge 2 ]] || die "--root needs a path"; set_root "$2"; shift 2 ;;
     --yes) ASSUME_YES=1; shift ;;
